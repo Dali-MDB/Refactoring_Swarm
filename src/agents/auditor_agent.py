@@ -32,7 +32,7 @@ class AuditorAgent:
     """Auditor agent using ChatOpenAI directly (compatible with langchain==0.1.10)."""
 
     # Name of the LLM model used (for logging and configuration)
-    model_name: str = "meta-llama/llama-3.2-3b-instruct:free"
+    model_name: str = "mistralai/devstral-2512:free"
 
     def __post_init__(self) -> None:
         self.name = "Auditor_Agent"

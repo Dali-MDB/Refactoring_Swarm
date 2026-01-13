@@ -2,7 +2,7 @@
 LLM Client - Centralized model initialization.
 
 For this project we hard-require the OpenRouter model:
-    meta-llama/llama-3.2-3b-instruct:free
+    mistralai/devstral-2512:free
 
 No Gemini fallback is used here, to avoid accidental provider switches.
 """
@@ -14,7 +14,7 @@ load_dotenv()
 
 
 def get_llm(
-    model_name: str = "meta-llama/llama-3.2-3b-instruct:free",
+    model_name: str = "mistralai/devstral-2512:free",
     temperature: float = 0.1,
     max_tokens: int = 2000,
     api_key: str = None,
@@ -23,7 +23,7 @@ def get_llm(
     Get configured LLM instance (OpenRouter only).
 
     Args:
-        model_name: Model identifier (default: meta-llama/llama-3.2-3b-instruct:free)
+        model_name: Model identifier (default: mistralai/devstral-2512:free)
         temperature: Sampling temperature (0-1)
         max_tokens: Maximum tokens in response
 
@@ -57,11 +57,11 @@ def get_model_config(api_key: str = None):
     """
     Get current model configuration info.
     """
-    openrouter_key = api_key or os.getenv("OPENROUTER_API_KEY")
+    openrouter_key = api_key or os.getenv("GOOGLE_API_KEY")
     if openrouter_key:
         return {
             "provider": "OpenRouter",
-            "model": "meta-llama/llama-3.2-3b-instruct:free",
+            "model": "mistralai/devstral-2512:free",
             "api_key_set": True,
             "cost": "FREE",
         }

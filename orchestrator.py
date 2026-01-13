@@ -54,9 +54,40 @@ def main() -> None:
         print(f"❌ Auditor failed: {exc}")
         sys.exit(1)
 
-    # 2) Fixer–Judge feedback loop (max 10 iterations)
+    # Step 2: Create tests if missing, then run initial tests
+    print("\n⚖️ [JUDGE] Creating tests (if missing)...")
+    try:
+        judge.run(
+            target_dir=target_dir,
+            sandbox_dir=sandbox_dir,
+            refactoring_plan=audit_result.refactoring_plan,
+            create_tests_if_missing=True,
+        )
+        print("✅ Tests ready (created or already existed)")
+    except Exception as exc:
+        print(f"⚠️ Judge test creation warning: {exc}")
+
+    # Step 3: Run initial tests to get feedback for first Fixer iteration
+    print("\n⚖️ [JUDGE] Running initial tests...")
+    initial_judge_result = None
+    try:
+        initial_judge_result = judge.run(
+            target_dir=target_dir,
+            sandbox_dir=sandbox_dir,
+            refactoring_plan=None,
+            create_tests_if_missing=False,
+        )
+        if initial_judge_result.all_tests_passed:
+            print("✅ All tests passed! No fixes needed.")
+            return
+        print(f"⚠️ Initial tests failed: {initial_judge_result.tests_failed} failed, {initial_judge_result.tests_passed} passed")
+    except Exception as exc:
+        print(f"❌ Judge error during initial test run: {exc}")
+        sys.exit(1)
+
+    # Step 4: Fixer-Judge feedback loop (max 10 iterations)
     max_iterations = 10
-    last_test_feedback = None
+    last_test_feedback = initial_judge_result.error_logs if initial_judge_result and not initial_judge_result.all_tests_passed else None
 
     for iteration in range(1, max_iterations + 1):
         print(f"\n🔧 [FIXER] Iteration {iteration} – Applying fixes...")
@@ -78,7 +109,12 @@ def main() -> None:
 
         print(f"\n⚖️ [JUDGE] Iteration {iteration} – Running tests...")
         try:
-            judge_result = judge.run(target_dir=target_dir, sandbox_dir=sandbox_dir)
+            judge_result = judge.run(
+                target_dir=target_dir,
+                sandbox_dir=sandbox_dir,
+                refactoring_plan=None,
+                create_tests_if_missing=False,
+            )
         except Exception as exc:
             print(f"❌ Judge error: {exc}")
             break
@@ -94,10 +130,7 @@ def main() -> None:
             f"failed={judge_result.tests_failed}). Preparing feedback for Fixer..."
         )
         if judge_result.error_logs:
-            trimmed_logs = judge_result.error_logs[:500]
-            print("🧾 Judge feedback (truncated):")
-            print(trimmed_logs)
-            last_test_feedback = trimmed_logs
+            last_test_feedback = judge_result.error_logs[:2000]
         else:
             last_test_feedback = "Tests failed but no detailed error_logs were provided."
 

@@ -38,7 +38,7 @@ class FixerAgent:
     def __post_init__(self) -> None:
         self.name = "Fixer_Agent"
         cfg = get_model_config()
-        self.model_name = cfg.get("model") or "meta-llama/llama-3.2-3b-instruct:free"
+        self.model_name = cfg.get("model") or "mistralai/devstral-2512:free"
         self.llm = get_llm(model_name=self.model_name, temperature=0.2)
 
     def _extract_code_from_response(self, text: str) -> str:
@@ -55,100 +55,6 @@ class FixerAgent:
                 return text[start:end].strip()
         return text.strip()
 
-    # ========= TEST GENERATION (only if no tests exist yet) =========
-
-    def _has_tests(self, target_dir: str) -> bool:
-        """Return True if there is at least one pytest-style test file in target_dir."""
-        for root, dirs, files in os.walk(target_dir):
-            dirs[:] = [d for d in dirs if d not in ["__pycache__", ".git", "venv", "node_modules"]]
-            for file in files:
-                if file.startswith("test_") and file.endswith(".py"):
-                    return True
-        return False
-
-    def _generate_tests_for_file(
-        self,
-        file_path: str,
-        target_dir: str,
-        refactoring_plan: List[str],
-    ) -> None:
-        """
-        Generate a pytest test file for a given Python module.
-
-        This is only called on the very first pass when no tests exist yet.
-        """
-        code = file_service.read_file_to_text(file_path)
-        if code is None:
-            return
-
-        rel_path = os.path.relpath(file_path, target_dir)
-        module_name = os.path.splitext(os.path.basename(file_path))[0]
-        plan_text = "\n".join(refactoring_plan) if refactoring_plan else "No explicit refactoring plan provided."
-
-        user_prompt = f"""
-You are an expert Python testing engineer.
-
-Project root: {target_dir}
-Target module file: {rel_path}
-
-Here is the current content of the module:
-```python
-{code}
-```
-
-High-level refactoring / quality plan:
-{plan_text}
-
-Task:
-- Write a pytest test file for this module.
-- Cover the main public functions and typical edge cases.
-- Use simple, deterministic assertions (no randomness, no external I/O).
-- The tests must import from '{module_name}' and be executable with pytest.
-
-Return ONLY the complete content of the pytest test file inside a single Python code block.
-"""
-
-        # Use a dedicated prompt for test generation (no need to reuse SYSTEM_PROMPT here)
-        try:
-            response = self.llm.invoke(user_prompt)
-            text = getattr(response, "content", str(response))
-            test_code = self._extract_code_from_response(text)
-
-            # Compute test file path (same directory, prefixed with test_)
-            test_file_name = f"test_{module_name}.py"
-            test_file_path = os.path.join(os.path.dirname(file_path), test_file_name)
-
-            ok = file_service.write_text_to_file(test_file_path, test_code)
-
-            log_experiment(
-                agent_name=self.name,
-                model_used=self.model_name,
-                action=ActionType.GENERATION,
-                details={
-                    "target_directory": target_dir,
-                    "file_generated": os.path.relpath(test_file_path, target_dir),
-                    "input_prompt": user_prompt,
-                    "output_response": text,
-                    "success": ok,
-                },
-                status="SUCCESS" if ok else "FAILURE",
-            )
-
-        except Exception as exc:
-            # If test generation fails, we log it but do not block the main fixing loop.
-            log_experiment(
-                agent_name=self.name,
-                model_used=self.model_name,
-                action=ActionType.GENERATION,
-                details={
-                    "target_directory": target_dir,
-                    "file_generated": rel_path,
-                    "input_prompt": user_prompt,
-                    "output_response": f"ERROR: {exc}",
-                    "error": str(exc),
-                },
-                status="FAILURE",
-            )
 
     def _fix_single_file(
         self,
@@ -174,11 +80,14 @@ Return ONLY the complete content of the pytest test file inside a single Python 
         user_prompt = f"""
 You are working on the project at: {target_dir}
 
-Refactoring plan:
-{plan_text}
+CRITICAL: Test failures take ABSOLUTE PRIORITY over refactoring improvements.
+If tests are failing, you MUST fix those failures first before making any other changes.
 
 Latest test feedback (if any):
 {feedback_text}
+
+Refactoring plan (address only AFTER fixing test failures):
+{plan_text}
 
 Now fix the following file: {rel_path}
 
@@ -188,16 +97,17 @@ Current content:
 ```
 
 Task:
-- Fix bugs that cause test failures and address the most important refactoring items for this file.
-- Preserve correct behavior and improve code quality where reasonable.
-- Return ONLY the complete corrected content of this file inside a single Python code block.
+1. FIRST PRIORITY: Fix all bugs that cause test failures. Make sure the code passes all tests.
+2. SECOND PRIORITY: Only after tests pass, address refactoring items if they don't conflict with test requirements.
+3. Preserve correct behavior and improve code quality where reasonable.
+
+Return ONLY the complete corrected content of this file inside a single Python code block.
 """
 
         try:
             response = self.llm.invoke(user_prompt)
             text = getattr(response, "content", str(response))
             fixed_code = self._extract_code_from_response(text)
-
             ok = file_service.write_text_to_file(abs_path, fixed_code)
 
             changes = ["Updated file based on refactoring plan and test feedback."]
@@ -258,26 +168,17 @@ Task:
         For now, we apply fixes to all Python files under target_dir. You can later
         make this smarter by mapping plan items to specific files.
         """
-        del sandbox_dir  # unused for now, API compatibility
+        del sandbox_dir  # unused, kept for API compatibility
 
+        # Find all Python files (excluding test files)
         python_files: List[str] = []
         for root, dirs, files in os.walk(target_dir):
             dirs[:] = [d for d in dirs if d not in ["__pycache__", ".git", "venv", "node_modules"]]
             for file in files:
-                if file.endswith(".py"):
+                if file.endswith(".py") and not file.startswith("test_"):
                     python_files.append(os.path.join(root, file))
 
-        # === One-time test generation: only if NO tests exist yet ===
-        if not self._has_tests(target_dir):
-            for path in python_files:
-                base = os.path.basename(path)
-                if base.startswith("test_") or not base.endswith(".py"):
-                    continue
-                # Don't generate tests for __init__.py
-                if base == "__init__.py":
-                    continue
-                self._generate_tests_for_file(path, target_dir, refactoring_plan)
-
+        # Apply fixes to each file
         results: List[FixerResponse] = []
         for path in python_files:
             results.append(
@@ -288,5 +189,4 @@ Task:
                     test_feedback=test_feedback,
                 )
             )
-
         return results
